@@ -45,7 +45,7 @@ BIG_FONT = "ArchivoBlack-Regular.ttf"
 
 BLACK = 0x00
 GRAY = 0x66   # secondary text
-LIGHT = 0xAA  # separator lines
+LIGHT = 0x55  # separator lines (lighter ones fade on the panel)
 
 MINUS = "−"
 DEGREE = "°"

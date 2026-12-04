@@ -1,0 +1,523 @@
+#!/usr/bin/env python3
+"""Renders an OpenWeatherMap forecast as a 960x540 4bpp e-paper image.
+
+Current conditions and the 5 day / 3 hour forecast are read from the
+OpenWeatherMap 2.5 API (free tier, needs an API key). Each run writes a new
+file image_YYYYmmdd_HHMMSS.bin (atomically) and prunes old ones. The web
+server (server.py) always serves the newest file. If the weather cannot be
+fetched, nothing is written and the previous image stays.
+
+Layout: a large current temperature (readable from a distance) with the
+feels-like temperature under it, a details panel on the right (icon, high/low
+of the next 24 hours, condition, wind, humidity, pressure, sunrise/sunset) and
+a bottom strip with the next four 3-hour slots and the next four days. All
+times are shown in the city's local time (OpenWeatherMap "timezone" offset),
+not the server's.
+
+Third-party dependency: Pillow.
+"""
+import argparse
+import datetime
+import glob
+import json
+import os
+import sys
+import time
+import urllib.parse
+import urllib.request
+
+from PIL import Image, ImageDraw, ImageFont
+
+WIDTH = 960
+HEIGHT = 540
+IMAGE_SIZE = WIDTH * HEIGHT // 2  # 259200
+API = "http://api.openweathermap.org/data/2.5/"
+PREFIX = "image_"
+SUFFIX = ".bin"
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+FONT_DIR = os.path.join(BASE_DIR, "fonts")
+ICON_DIR = os.path.join(BASE_DIR, "icons")
+
+# Bundled fonts (OFL, see fonts/OFL-*.txt) so rendering is identical on every platform
+TEXT_FONT = "OpenSans-Bold.ttf"
+BIG_FONT = "ArchivoBlack-Regular.ttf"
+
+BLACK = 0x00
+GRAY = 0x66   # secondary text
+LIGHT = 0xAA  # separator lines
+
+MINUS = "−"
+DEGREE = "°"
+WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]  # datetime.weekday() order
+MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+HOURLY_COUNT = 4  # 3-hour slots in the bottom strip
+DAILY_COUNT = 4   # days in the bottom strip, starting tomorrow
+
+# Unit labels per OpenWeatherMap "units" value. Wind speed is m/s in metric
+# (converted to km/h here) and mph in imperial.
+UNITS = {
+	"metric": {"wind": "km/h", "wind_factor": 3.6},
+	"imperial": {"wind": "mph", "wind_factor": 1.0},
+}
+
+# The device draws "[b: <boot counter>, r: <reset reason>]" right-aligned at the
+# top-right corner (baseline y=30, about 150px wide): keep the header text left of this.
+HEADER_MAX_X = 760
+
+_font_cache = {}
+_icon_cache = {}
+
+
+def load_font(name, size):
+	key = (name, size)
+	if key not in _font_cache:
+		# BASIC layout: same result whether or not Pillow was built with libraqm
+		_font_cache[key] = ImageFont.truetype(os.path.join(FONT_DIR, name), size, layout_engine=ImageFont.Layout.BASIC)
+	return _font_cache[key]
+
+
+def load_icon(name):
+	"""Icon from icons/ as a mode "L" image (unknown names fall back to dummy)."""
+	if name not in _icon_cache:
+		path = os.path.join(ICON_DIR, name + ".png")
+		if not os.path.exists(path):
+			path = os.path.join(ICON_DIR, "dummy.png")
+		_icon_cache[name] = Image.open(path).convert("L")
+	return _icon_cache[name]
+
+
+def load_strip_icon(name, box):
+	"""Large icon artwork trimmed to its drawn part and scaled to fit box (w, h)."""
+	key = (name, box)
+	if key not in _icon_cache:
+		im = load_icon(name)
+		bbox = im.point(lambda p: 255 if p < 200 else 0).getbbox()
+		if bbox:
+			im = im.crop(bbox)
+		k = min(box[0] / im.width, box[1] / im.height)
+		_icon_cache[key] = im.resize((max(1, round(im.width * k)), max(1, round(im.height * k))), Image.Resampling.LANCZOS)
+	return _icon_cache[key]
+
+
+def load_config(path):
+	with open(path, encoding="utf-8") as f:
+		cfg = json.load(f)
+	if not cfg.get("appid"):
+		raise ValueError("%s: 'appid' (OpenWeatherMap API key) is required" % path)
+	if not cfg.get("city"):
+		raise ValueError("%s: 'city' (OpenWeatherMap city ID) is required" % path)
+	cfg["city"] = str(cfg["city"])
+	cfg.setdefault("units", "metric")
+	cfg.setdefault("lang", "en")
+	if cfg["units"] not in UNITS:
+		raise ValueError("%s: 'units' must be one of %s" % (path, ", ".join(UNITS)))
+	return cfg
+
+
+# -- data --------------------------------------------------------------------
+
+def api_get(endpoint, cfg):
+	query = urllib.parse.urlencode({"id": cfg["city"], "units": cfg["units"], "lang": cfg["lang"], "appid": cfg["appid"]})
+	req = urllib.request.Request(API + endpoint + "?" + query, headers={"User-Agent": "weather32-generator"})
+	with urllib.request.urlopen(req, timeout=20) as r:
+		return json.load(r)
+
+
+def fetch(cfg):
+	"""Return (weather, forecast) API responses as dicts."""
+	return api_get("weather", cfg), api_get("forecast", cfg)
+
+
+def load_offline(directory):
+	"""Read weather.json and forecast.json saved earlier (see --save-json)."""
+	with open(os.path.join(directory, "weather.json"), encoding="utf-8") as f:
+		weather = json.load(f)
+	with open(os.path.join(directory, "forecast.json"), encoding="utf-8") as f:
+		forecast = json.load(f)
+	return weather, forecast
+
+
+def local_time(unix, offset):
+	"""Unix timestamp -> datetime in the city's time zone (fixed UTC offset in seconds)."""
+	return datetime.datetime.fromtimestamp(unix, datetime.timezone(datetime.timedelta(seconds=offset)))
+
+
+def degree2wind(deg):
+	if deg < 10 or deg >= 350:
+		return "N"
+	if deg < 80:
+		return "NE"
+	if deg < 100:
+		return "E"
+	if deg < 170:
+		return "SE"
+	if deg < 190:
+		return "S"
+	if deg < 260:
+		return "SW"
+	if deg < 280:
+		return "W"
+	return "NW"
+
+
+def fmt_int(v):
+	return "N/A" if v is None else str(int(round(v)))
+
+
+def fmt_temp(v):
+	"""Rounded temperature with a real minus sign and a degree sign, e.g. "−4°"."""
+	if v is None:
+		return "N/A"
+	n = int(round(v))
+	return (MINUS + str(-n) if n < 0 else str(n)) + DEGREE
+
+
+def parse_conditions(w, units):
+	"""Current conditions from the /weather response."""
+	tz = w.get("timezone", 0)
+	main = w.get("main", {})
+	wind = w.get("wind", {})
+	sys_ = w.get("sys", {})
+	weather = (w.get("weather") or [{}])[0]
+
+	def hhmm(key):
+		return local_time(sys_[key], tz).strftime("%H:%M") if key in sys_ else "n/a"
+
+	when = "N/A"
+	if "dt" in w:
+		t = local_time(w["dt"], tz)
+		when = "%s %d %s, %s" % (WEEKDAYS[t.weekday()], t.day, MONTHS[t.month - 1], t.strftime("%H:%M"))
+	speed = wind.get("speed")
+	return {
+		"city": w.get("name", "Unknown"),
+		"country": sys_.get("country", ""),
+		"when": when,
+		"temp": main.get("temp"),
+		"feels_like": main.get("feels_like"),
+		"humidity": fmt_int(main.get("humidity")),
+		"pressure": fmt_int(main.get("pressure")),
+		"wind_dir": degree2wind(wind["deg"]) if "deg" in wind else "",
+		"wind_speed": fmt_int(None if speed is None else speed * UNITS[units]["wind_factor"]),
+		"text": weather.get("main", "N/A"),
+		"icon": weather.get("icon", ""),
+		"sunrise": hhmm("sunrise"),
+		"sunset": hhmm("sunset"),
+	}
+
+
+def parse_forecast(f):
+	"""(daily, hourly, temps_24h) from the /forecast response (3-hour steps).
+
+	hourly: the first HOURLY_COUNT entries as (local hour, temp, icon code).
+	daily: entries grouped by local date as (weekday, high, low, icon), where the
+	icon is the most frequent 2-character code of that day (ties: lowest code).
+	The first entry is today (possibly only its remaining hours).
+	temps_24h: temperatures of the next 24 hours (8 steps), for the high/low.
+	"""
+	tz = f.get("city", {}).get("timezone", 0)
+	items = f.get("list", [])
+	hourly = []
+	days = {}
+	order = []
+	temps_24h = []
+	for i, item in enumerate(items):
+		t = local_time(item["dt"], tz)
+		m = item.get("main", {})
+		temp = m.get("temp")
+		hi = m.get("temp_max", temp)
+		lo = m.get("temp_min", temp)
+		icon = ((item.get("weather") or [{}])[0]).get("icon", "")
+		if len(hourly) < HOURLY_COUNT:
+			hourly.append((t.hour, temp, icon))
+		if i < 8 and temp is not None:
+			temps_24h.append(temp)
+		key = t.date()
+		if key not in days:
+			days[key] = {"weekday": WEEKDAYS[t.weekday()], "high": hi, "low": lo, "icons": {}}
+			order.append(key)
+		d = days[key]
+		d["high"] = max(d["high"], hi)
+		d["low"] = min(d["low"], lo)
+		code = icon[:2]
+		d["icons"][code] = d["icons"].get(code, 0) + 1
+	daily = []
+	for key in order:
+		d = days[key]
+		icon = max(sorted(d["icons"]), key=lambda c: d["icons"][c]) if d["icons"] else ""
+		daily.append((d["weekday"], d["high"], d["low"], icon))
+	return daily, hourly, temps_24h
+
+
+def icon_name(code, force_day=False):
+	"""OpenWeatherMap icon code (e.g. "10n") -> file name in icons/ (no extension)."""
+	names = {
+		"01": "sunny", "02": "partlysunny", "03": "cloudy", "04": "cloudy",
+		"09": "rain", "10": "rain", "11": "tstorms", "13": "snow", "50": "fog",
+	}
+	name = names.get(code[:2], "dummy")
+	if not force_day and code.endswith("n") and name in ("sunny", "partlysunny"):
+		name += "_night"
+	return name
+
+
+# -- drawing helpers ---------------------------------------------------------
+# Text positions are baselines (anchor "ls" = left, "ms" = middle, "rs" = right).
+
+def fit_size(text, name, size, max_w, min_size=16):
+	"""Largest size <= size at which text is at most max_w wide."""
+	while size > min_size and load_font(name, size).getlength(text) > max_w:
+		size -= 1
+	return size
+
+
+def text(d, xy, s, size, fill=BLACK, anchor="ls", name=TEXT_FONT):
+	d.text(xy, s, font=load_font(name, size), fill=fill, anchor=anchor)
+
+
+def triangle(d, x, base, up, size):
+	"""Filled triangle of width/height size, sitting on the text baseline."""
+	if up:
+		d.polygon([(x, base), (x + size, base), (x + size / 2, base - size)], fill=BLACK)
+	else:
+		d.polygon([(x, base - size), (x + size, base - size), (x + size / 2, base)], fill=BLACK)
+
+
+def paste_center(img, icon, cx, cy):
+	img.paste(icon, (round(cx - icon.width / 2), round(cy - icon.height / 2)))
+
+
+def ink_box(font, s):
+	"""(left, top, right, bottom) of the pixels s actually inks, relative to its
+	baseline origin. font.getbbox() with the BASIC layout returns the glyph cell
+	(e.g. a minus spans from its top down to the baseline), not the ink."""
+	mask, (ox, oy) = font.getmask2(s, anchor="ls")
+	bbox = mask.getbbox()
+	if not bbox:
+		return (0, 0, 0, 0)
+	return (ox + bbox[0], oy + bbox[1], ox + bbox[2], oy + bbox[3])
+
+
+def draw_big_temp(d, cx, cy, value, max_w, max_h, max_size):
+	"""The big temperature, centred on (cx, cy) by its drawn outline and fitted
+	into max_w x max_h. A negative sign is drawn as a bar narrower than the
+	font's minus, so negative values can stay larger; the degree sign is half
+	size, aligned with the top of the digits. Returns the digit height in px."""
+	if value is None:
+		num, neg = "--", False
+	else:
+		n = int(round(value))
+		num, neg = str(abs(n)), n < 0
+	size = max_size
+	while True:
+		fn, fd = load_font(BIG_FONT, size), load_font(BIG_FONT, size // 2)
+		l, t, r, b = ink_box(fn, num)
+		_, mt, _, mb = ink_box(fn, MINUS)  # bar thickness and height from the font's minus
+		bar_w = round(size * 0.32) if neg else 0
+		gap = round(size * 0.06) if neg else 0
+		deg_x = fn.getlength(num) + size * 0.03  # degree sign origin, relative to the number's
+		dl, dt, dr, db = ink_box(fd, DEGREE)
+		left = l - bar_w - gap
+		right = max(r, deg_x + dr)
+		if (right - left <= max_w and b - t <= max_h) or size <= 40:
+			break
+		size -= 2
+	x = cx - (left + right) / 2
+	base = cy - (t + b) / 2
+	if neg:
+		bx = x + l - gap - bar_w
+		d.rectangle((bx, base + mt, bx + bar_w - 1, base + mb - 1), fill=BLACK)
+	d.text((x, base), num, font=fn, fill=BLACK, anchor="ls")
+	d.text((x + deg_x, base + t - dt), DEGREE, font=fd, fill=BLACK, anchor="ls")
+	return b - t
+
+
+def draw_hi_lo(d, x_right, base, hi, lo, max_w, big=27, small=23):
+	"""'high low' (low smaller, gray) right-aligned at x_right, shrunk together to fit max_w."""
+	hs, ls = fmt_temp(hi), fmt_temp(lo)
+	while big > 14:
+		w = load_font(TEXT_FONT, big).getlength(hs) + 7 + load_font(TEXT_FONT, small).getlength(ls)
+		if w <= max_w:
+			break
+		big -= 1
+		small -= 1
+	lw = load_font(TEXT_FONT, small).getlength(ls)
+	text(d, (x_right, base), ls, small, GRAY, "rs")
+	text(d, (x_right - lw - 7, base), hs, big, BLACK, "rs")
+	return w
+
+
+# -- layout ------------------------------------------------------------------
+#  y 0..44     header: city, observation time (top-right kept free for the device)
+#  y 44..376   left (x 15..605): big temperature + feels like | right (x 635..945): details
+#  y 376..540  strip: 4 x 3-hour slots | 4 x days, 120px cells
+
+def draw_header(d, c):
+	s = "%s, %s  ·  %s" % (c["city"], c["country"], c["when"]) if c["country"] else "%s  ·  %s" % (c["city"], c["when"])
+	text(d, (15, 30), s, fit_size(s, TEXT_FONT, 25, HEADER_MAX_X - 15))
+	d.line((15, 44, 945, 44), fill=LIGHT)
+
+
+def draw_current(d, c):
+	draw_big_temp(d, 310, 184, c["temp"], 570, 236, 420)
+	label, value = "Feels like ", fmt_temp(c["feels_like"])
+	f = load_font(TEXT_FONT, 34)
+	x = 310 - (f.getlength(label) + f.getlength(value)) / 2
+	text(d, (x, 360), label, 34, GRAY)
+	text(d, (x + f.getlength(label), 360), value, 34)
+	d.line((615, 60, 615, 358), fill=LIGHT)
+
+
+def draw_details(img, d, c, hi24, lo24, units):
+	img.paste(load_icon(icon_name(c["icon"])), (630, 50))
+	triangle(d, 795, 112, True, 18)
+	text(d, (822, 120), fmt_temp(hi24), fit_size(fmt_temp(hi24), TEXT_FONT, 40, 120))
+	triangle(d, 795, 162, False, 18)
+	text(d, (822, 170), fmt_temp(lo24), fit_size(fmt_temp(lo24), TEXT_FONT, 40, 120))
+	x = 635
+	text(d, (x, 232), c["text"], fit_size(c["text"], TEXT_FONT, 32, 945 - x))
+	rows = [
+		("Wind", ("%s %s %s" % (c["wind_dir"], c["wind_speed"], UNITS[units]["wind"])).strip()),
+		("Humidity", "%s%%" % c["humidity"]),
+		("Pressure", "%s hPa" % c["pressure"]),
+		("Sun", "%s – %s" % (c["sunrise"], c["sunset"])),
+	]
+	y = 268
+	for label, value in rows:
+		text(d, (x, y), label, 22, GRAY)
+		text(d, (x + 115, y), value, fit_size(value, TEXT_FONT, 22, 945 - x - 115))
+		y += 30
+	d.line((15, 376, 945, 376), fill=LIGHT)
+
+
+def draw_strip(img, d, daily, hourly):
+	cells = [("%d:00" % hour, GRAY, icon, False, (temp, None)) for hour, temp, icon in hourly[:HOURLY_COUNT]]
+	cells += [(wd, BLACK, icon, True, (hi, lo)) for wd, hi, lo, icon in daily[1:1 + DAILY_COUNT]]
+	for i, (label, color, icon, force_day, (hi, lo)) in enumerate(cells):
+		cx = 60 + i * 120
+		text(d, (cx, 405), label, 25, color, "ms")
+		paste_center(img, load_strip_icon(icon_name(icon, force_day), (88, 68)), cx, 449)
+		if lo is None:
+			v = fmt_temp(hi)
+			text(d, (cx, 520), v, fit_size(v, TEXT_FONT, 29, 110), BLACK, "ms")
+		else:
+			f27, f23 = load_font(TEXT_FONT, 27), load_font(TEXT_FONT, 23)
+			w = f27.getlength(fmt_temp(hi)) + 7 + f23.getlength(fmt_temp(lo))
+			draw_hi_lo(d, cx + min(w, 108) / 2, 520, hi, lo, 108)
+		if i % HOURLY_COUNT:
+			d.line((cx - 60, 392, cx - 60, 525), fill=LIGHT)
+	d.line((480, 386, 480, 530), fill=BLACK, width=2)  # 3-hour slots | days
+
+
+def render(weather, forecast, units="metric"):
+	"""Return a 960x540 mode "L" image (0 = black, 255 = white)."""
+	img = Image.new("L", (WIDTH, HEIGHT), 255)
+	d = ImageDraw.Draw(img)
+	c = parse_conditions(weather, units)
+	daily, hourly, temps_24h = parse_forecast(forecast)
+	around = temps_24h + ([c["temp"]] if c["temp"] is not None else [])
+	hi24, lo24 = (max(around), min(around)) if around else (None, None)
+	draw_header(d, c)
+	draw_current(d, c)
+	draw_details(img, d, c, hi24, lo24, units)
+	draw_strip(img, d, daily, hourly)
+	return img
+
+
+# -- output ------------------------------------------------------------------
+
+def pack_4bpp(img):
+	"""Pack a mode "L" 960x540 image into the firmware's framebuffer format.
+
+	Per components/epd_driver/src/epd_driver.c (epd_draw_pixel): byte index =
+	y * EPD_WIDTH / 2 + x / 2, row-major, no row padding. Even x -> LOW nibble,
+	odd x -> HIGH nibble. Nibble 0x0 = black, 0xF = white.
+	So nibble = gray >> 4 and byte = left | (right << 4).
+	"""
+	if img.mode != "L":
+		img = img.convert("L")
+	if img.size != (WIDTH, HEIGHT):
+		raise ValueError("image must be %dx%d" % (WIDTH, HEIGHT))
+	px = img.tobytes()
+	out = bytes(((l >> 4) & 0x0F) | (r & 0xF0) for l, r in zip(px[0::2], px[1::2]))
+	assert len(out) == IMAGE_SIZE
+	return out
+
+
+def unpack_4bpp(data):
+	"""Inverse of pack_4bpp, returns a mode "L" image (nibble n -> n * 17)."""
+	assert len(data) == IMAGE_SIZE
+	px = bytearray(WIDTH * HEIGHT)
+	px[0::2] = bytes((b & 0x0F) * 17 for b in data)
+	px[1::2] = bytes((b >> 4) * 17 for b in data)
+	return Image.frombytes("L", (WIDTH, HEIGHT), bytes(px))
+
+
+def write_atomic(path, data):
+	"""Write via a temp file + rename so readers never see a partial image."""
+	tmp = path + ".tmp"
+	with open(tmp, "wb") as f:
+		f.write(data)
+	os.replace(tmp, path)
+
+
+def generate(out_dir, keep, png, cfg, offline=None, save_json=None):
+	os.makedirs(out_dir, exist_ok=True)
+	weather, forecast = load_offline(offline) if offline else fetch(cfg)
+	if save_json:
+		os.makedirs(save_json, exist_ok=True)
+		for name, obj in (("weather.json", weather), ("forecast.json", forecast)):
+			write_atomic(os.path.join(save_json, name), json.dumps(obj, indent=1).encode("utf-8"))
+	data = pack_4bpp(render(weather, forecast, cfg["units"]))
+	name = PREFIX + datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+	path = os.path.join(out_dir, name + SUFFIX)
+	write_atomic(path, data)
+	if png:
+		unpack_4bpp(data).save(os.path.join(out_dir, name + ".png"))
+	# prune: names sort chronologically
+	old = sorted(glob.glob(os.path.join(out_dir, PREFIX + "*" + SUFFIX)))
+	for p in old[:-keep]:
+		os.remove(p)
+		png_path = p[:-len(SUFFIX)] + ".png"
+		if os.path.exists(png_path):
+			os.remove(png_path)
+	return path
+
+
+def main():
+	ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+	ap.add_argument("--out-dir", default="images", help="directory the images are written to")
+	ap.add_argument("--interval", type=float, default=0, metavar="SEC",
+		help="regenerate every SEC seconds (default: generate once and exit)")
+	ap.add_argument("--keep", type=int, default=5, help="number of images to keep")
+	ap.add_argument("--config", default=os.path.join(BASE_DIR, "config.json"),
+		help="JSON config (default: config.json next to this script)")
+	ap.add_argument("--png", action="store_true", help="also write a preview PNG next to each image")
+	ap.add_argument("--offline", metavar="DIR",
+		help="render from DIR/weather.json and DIR/forecast.json instead of calling the API")
+	ap.add_argument("--save-json", metavar="DIR", help="save the API responses to DIR (for --offline)")
+	args = ap.parse_args()
+
+	if args.offline and not os.path.exists(args.config):
+		cfg = {"units": "metric"}
+	else:
+		cfg = load_config(args.config)
+	try:
+		while True:
+			try:
+				print(generate(args.out_dir, max(1, args.keep), args.png, cfg, args.offline, args.save_json), flush=True)
+			except Exception as e:  # keep the previous image
+				print("generate failed: %s: %s" % (type(e).__name__, e), file=sys.stderr, flush=True)
+				if args.interval <= 0:
+					return 1
+			if args.interval <= 0:
+				break
+			time.sleep(args.interval)
+	except KeyboardInterrupt:
+		pass
+	return 0
+
+
+if __name__ == "__main__":
+	sys.exit(main())

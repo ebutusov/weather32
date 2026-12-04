@@ -1,0 +1,247 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<title>Weather32 Setup</title>
+	<style>
+		:root {
+			--bg: #eef1f5;
+			--card: #ffffff;
+			--text: #1f2933;
+			--muted: #6b7785;
+			--line: #d5dbe3;
+			--accent: #2563eb;
+			--accent-dark: #1d4ed8;
+			--ok: #15803d;
+			--err: #b91c1c;
+		}
+		* { box-sizing: border-box; }
+		body {
+			margin: 0;
+			min-height: 100vh;
+			background: var(--bg);
+			color: var(--text);
+			font: 16px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+			display: flex;
+			justify-content: center;
+			padding: 24px 16px;
+		}
+		main { width: 100%; max-width: 480px; }
+		header { display: flex; align-items: center; gap: 14px; margin-bottom: 20px; }
+		header svg { flex: none; }
+		h1 { margin: 0; font-size: 1.45rem; }
+		header p { margin: 2px 0 0; color: var(--muted); font-size: .9rem; }
+		.card {
+			background: var(--card);
+			border-radius: 14px;
+			box-shadow: 0 1px 3px rgba(0, 0, 0, .08), 0 6px 20px rgba(0, 0, 0, .05);
+			padding: 20px;
+			margin-bottom: 16px;
+		}
+		h2 {
+			margin: 0 0 14px;
+			font-size: .8rem;
+			letter-spacing: .08em;
+			text-transform: uppercase;
+			color: var(--muted);
+		}
+		label { display: block; font-weight: 600; font-size: .92rem; margin-bottom: 6px; }
+		.field { margin-bottom: 16px; }
+		.field:last-child { margin-bottom: 0; }
+		input {
+			width: 100%;
+			font: inherit;
+			color: inherit;
+			padding: 10px 12px;
+			border: 1px solid var(--line);
+			border-radius: 9px;
+			background: #fbfcfd;
+			transition: border-color .15s, box-shadow .15s;
+		}
+		input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px rgba(37, 99, 235, .18); background: #fff; }
+		input:invalid:not(:placeholder-shown) { border-color: var(--err); }
+		.hint { color: var(--muted); font-size: .82rem; margin-top: 5px; }
+		.pw { position: relative; }
+		.pw input { padding-right: 64px; }
+		.pw button {
+			position: absolute; right: 6px; top: 50%; transform: translateY(-50%);
+			border: 0; background: none; color: var(--accent); font: inherit; font-size: .85rem;
+			font-weight: 600; padding: 6px 8px; cursor: pointer;
+		}
+		.sleep { display: flex; align-items: center; gap: 10px; }
+		.sleep input { width: 110px; }
+		.sleep span { color: var(--muted); }
+		.presets { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+		.presets button {
+			border: 1px solid var(--line); background: #fff; border-radius: 999px;
+			padding: 4px 11px; font: inherit; font-size: .82rem; cursor: pointer; color: var(--text);
+		}
+		.presets button:hover { border-color: var(--accent); color: var(--accent); }
+		.save {
+			width: 100%; border: 0; border-radius: 10px; padding: 13px;
+			background: var(--accent); color: #fff; font: inherit; font-weight: 700; font-size: 1.02rem;
+			cursor: pointer; transition: background .15s;
+		}
+		.save:hover { background: var(--accent-dark); }
+		.save:disabled { opacity: .6; cursor: default; }
+		.status { min-height: 1.4em; margin: 12px 2px 0; font-size: .92rem; text-align: center; }
+		.status.ok { color: var(--ok); }
+		.status.err { color: var(--err); }
+		.note {
+			font-size: .85rem; color: var(--muted); background: #f6f8fb; border: 1px dashed var(--line);
+			border-radius: 10px; padding: 12px 14px; margin-top: 16px;
+		}
+		.note b { color: var(--text); }
+	</style>
+</head>
+<body>
+	<main>
+		<header>
+			<svg width="46" height="46" viewBox="0 0 48 48" aria-hidden="true">
+				<circle cx="17" cy="17" r="7" fill="#f59e0b"/>
+				<g stroke="#f59e0b" stroke-width="2.4" stroke-linecap="round">
+					<path d="M17 3v4M17 27v4M3 17h4M27 17h4M7 7l2.8 2.8M24.2 24.2L27 27M7 27l2.8-2.8M24.2 9.8L27 7"/>
+				</g>
+				<path d="M15 41h22a8 8 0 0 0 .8-15.96A11 11 0 0 0 16.6 28.1 6.5 6.5 0 0 0 15 41z" fill="#94a3b8"/>
+			</svg>
+			<div>
+				<h1>Weather32 Setup</h1>
+				<p>E-paper weather station configuration</p>
+			</div>
+		</header>
+
+		<form id="frm" novalidate>
+			<section class="card">
+				<h2>WiFi network</h2>
+				<div class="field">
+					<label for="ssid">Network name (SSID)</label>
+					<input type="text" id="ssid" name="ssid" required maxlength="32" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="MyHomeWiFi">
+				</div>
+				<div class="field">
+					<label for="password">Password</label>
+					<div class="pw">
+						<input type="password" id="password" name="password" maxlength="64" autocomplete="off" placeholder="WiFi password">
+						<button type="button" id="pwtoggle">Show</button>
+					</div>
+				</div>
+			</section>
+
+			<section class="card">
+				<h2>Image server</h2>
+				<div class="field">
+					<label for="url">Image URL</label>
+					<input type="url" id="url" name="url" required pattern="http://.+" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="http://192.168.1.10:8080/image">
+					<div class="hint">Plain <b>http://</b> address of the weather image server (server.py).</div>
+				</div>
+			</section>
+
+			<section class="card">
+				<h2>Refresh</h2>
+				<div class="field">
+					<label for="sleep">Update every</label>
+					<div class="sleep">
+						<input type="number" id="sleep" name="sleep" required min="1" max="1440" step="1" placeholder="20">
+						<span>minutes</span>
+					</div>
+					<div class="presets">
+						<button type="button" data-min="10">10 min</button>
+						<button type="button" data-min="20">20 min</button>
+						<button type="button" data-min="30">30 min</button>
+						<button type="button" data-min="60">1 hour</button>
+						<button type="button" data-min="180">3 hours</button>
+					</div>
+					<div class="hint">The station sleeps this long between updates. Longer is easier on the battery.</div>
+				</div>
+			</section>
+
+			<button type="submit" class="save" id="save">Save configuration</button>
+			<div class="status" id="status" role="status"></div>
+		</form>
+
+		<div class="note">
+			After saving, <b>release GPIO 21</b> and <b>reset</b> the station to leave maintenance mode.
+		</div>
+	</main>
+
+	<script>
+		const form = document.getElementById("frm");
+		const statusEl = document.getElementById("status");
+		const saveBt = document.getElementById("save");
+
+		function setStatus(msg, kind) {
+			statusEl.textContent = msg;
+			statusEl.className = "status" + (kind ? " " + kind : "");
+		}
+
+		function validate() {
+			const ssid = form.ssid.value.trim();
+			const url = form.url.value.trim();
+			const sleep = Number(form.sleep.value);
+			if (!ssid)
+				return "Enter the WiFi network name.";
+			if (!/^http:\/\/[^\s\/]+/i.test(url))
+				return "The image URL must start with http:// (https is not supported).";
+			if (!Number.isInteger(sleep) || sleep < 1 || sleep > 1440)
+				return "Update interval must be a whole number of minutes between 1 and 1440.";
+			return "";
+		}
+
+		async function loadConfig() {
+			try {
+				const r = await fetch("/config.json", { cache: "no-store" });
+				if (!r.ok)
+					throw new Error("HTTP " + r.status);
+				const js = await r.json();
+				form.ssid.value = js.ssid || "";
+				form.password.value = js.password || "";
+				form.url.value = js.url || "";
+				form.sleep.value = js.sleep || 20;
+			} catch (e) {
+				form.sleep.value = 20;
+				setStatus("No saved configuration found - fill in the form.", "");
+			}
+		}
+
+		async function saveConfig(e) {
+			e.preventDefault();
+			const err = validate();
+			if (err) {
+				setStatus(err, "err");
+				return;
+			}
+			const cfg = {
+				ssid: form.ssid.value.trim(),
+				password: form.password.value,
+				url: form.url.value.trim(),
+				sleep: Number(form.sleep.value),
+			};
+			const body = new FormData();
+			body.append("data", JSON.stringify(cfg));
+			saveBt.disabled = true;
+			setStatus("Saving...", "");
+			try {
+				const r = await fetch("/config", { method: "POST", body });
+				if (!r.ok)
+					throw new Error("HTTP " + r.status);
+				setStatus("Saved. Release GPIO 21 and reset the station.", "ok");
+			} catch (e) {
+				setStatus("Saving failed: " + e.message, "err");
+			} finally {
+				saveBt.disabled = false;
+			}
+		}
+
+		document.getElementById("pwtoggle").addEventListener("click", (e) => {
+			const show = form.password.type === "password";
+			form.password.type = show ? "text" : "password";
+			e.target.textContent = show ? "Hide" : "Show";
+		});
+		document.querySelectorAll(".presets button").forEach((b) => {
+			b.addEventListener("click", () => { form.sleep.value = b.dataset.min; });
+		});
+		form.addEventListener("submit", saveConfig);
+		window.addEventListener("DOMContentLoaded", loadConfig);
+	</script>
+</body>
+</html>

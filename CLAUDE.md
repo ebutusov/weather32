@@ -43,7 +43,7 @@ Key modules:
 
 ## Version control
 
-Git repository (no remote configured). Ignored: build output (`build/`, `managed_components/`, `dependencies.lock`, generated `sdkconfig`), `spiffs_image/` (device config with WiFi credentials), `server/config.json` (API key), `server/images/` (generated images), Python caches/venvs, the local `.vscode` config files and `specs.md` (the original rewrite brief). Before committing, check that none of these or any real credential, API key or home network detail ends up staged.
+Git repository, pushed to GitHub (remote `origin`, branch `master`). Ignored: build output (`build/`, `managed_components/`, `dependencies.lock`, generated `sdkconfig`), `spiffs_image/` (device config with WiFi credentials), `server/config.json` (API key), `server/images/` (generated images), Python caches/venvs, the local `.vscode` config files and `specs.md` (the original rewrite brief). Before committing, check that none of these or any real credential, API key or home network detail ends up staged.
 
 ## Editor
 

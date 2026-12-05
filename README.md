@@ -20,7 +20,7 @@ The firmware runs on a [LilyGO T5 4.7" e-paper S3](https://github.com/Xinyuan-Li
 ## Features
 
 - **Deep-sleep driven:** the device wakes, makes one HTTP request, refreshes the panel and sleeps for a configurable number of minutes.
-- **Server-side rendering:** `generator.py` draws a large current temperature that is readable from across the room, plus current conditions, a 3-hourly and a 4-day forecast. Fonts and icons are bundled, so the image looks the same on any server.
+- **Server-side rendering:** `generator.py` draws the current conditions with a large temperature, a 5-day forecast (today and the next four days) and a 3-hourly forecast with chance and amount of precipitation. Fonts and icons are bundled, so the image looks the same on any server.
 - **No secrets in the firmware:** WiFi credentials, the server URL and the sleep interval live in `config.json` on the SPIFFS partition; the API key stays on the server.
 - **Maintenance mode:** pull GPIO 21 low and the device starts its own WiFi access point with a configuration web page.
 - **Error handling:** if the download fails or the image is invalid, the panel shows an error message. If WiFi fails, the device retries with one reboot and then sleeps instead of boot-looping. The boot counter and last reset reason are shown in the top-right corner.

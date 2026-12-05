@@ -12,8 +12,8 @@ The firmware runs on a [LilyGO T5 4.7" e-paper S3](https://github.com/Xinyuan-Li
         ▼
  ┌──────────────┐  image_*.bin  ┌─────────────┐   GET /image   ┌──────────────────┐
  │ generator.py │ ────────────▶ │  server.py  │ ◀───────────── │ ESP32-S3 + EPD47 │
- │ (Pillow)     │   directory   │ (stdlib)    │   raw 4bpp     │ wake → draw →    │
- └──────────────┘               └─────────────┘   259200 bytes │ deep sleep       │
+ │ (Pillow)     │   directory   │ (stdlib)    │   4bpp, zlib   │ wake → draw →    │
+ └──────────────┘               └─────────────┘   ~15 KB       │ deep sleep       │
                                                                └──────────────────┘
 ```
 
@@ -105,7 +105,10 @@ idf.py -p COMx storage-flash
 
 ## Image format
 
-The image is raw data with no header: exactly **259200 bytes** (960 × 540 / 2).
+The image is raw data with no header: exactly **259200 bytes** (960 × 540 / 2). On the wire it is
+usually compressed: the device sends `Accept-Encoding: deflate` and the server answers with a zlib
+stream (`Content-Encoding: deflate`, about 15 KB), which the firmware inflates straight into the
+framebuffer. Clients that don't ask for it (e.g. `curl`) get the raw bytes.
 
 - Row-major, 4 bits per pixel, 2 pixels per byte, no padding
 - Left (even x) pixel in the **low** nibble, right pixel in the **high** nibble

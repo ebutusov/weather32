@@ -7,12 +7,11 @@ file image_YYYYmmdd_HHMMSS.bin (atomically) and prunes old ones. The web
 server (server.py) always serves the newest file. If the weather cannot be
 fetched, nothing is written and the previous image stays.
 
-Layout: a large current temperature (readable from a distance) with the
-feels-like temperature under it, a details panel on the right (icon, high/low
-of the next 24 hours, condition, wind, humidity, pressure, sunrise/sunset) and
-a bottom strip with the next four 3-hour slots and the next four days. All
-times are shown in the city's local time (OpenWeatherMap "timezone" offset),
-not the server's.
+Layout: current conditions on the left (icon, large temperature, condition,
+feels-like, sunrise/sunset, pressure, humidity, wind), daily forecasts for
+today and the next three days on the right, and a bottom strip with the next
+five 3-hour forecast slots. All times are shown in the city's local time
+(OpenWeatherMap "timezone" offset), not the server's.
 
 Third-party dependency: Pillow.
 """
@@ -50,16 +49,15 @@ LIGHT = 0x55  # separator lines (lighter ones fade on the panel)
 MINUS = "−"
 DEGREE = "°"
 WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]  # datetime.weekday() order
-MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 
-HOURLY_COUNT = 4  # 3-hour slots in the bottom strip
-DAILY_COUNT = 4   # days in the bottom strip, starting tomorrow
+HOURLY_COUNT = 5  # 3-hour slots in the bottom strip
+DAILY_COUNT = 5   # days on the right, starting today
 
 # Unit labels per OpenWeatherMap "units" value. Wind speed is m/s in metric
 # (converted to km/h here) and mph in imperial.
 UNITS = {
-	"metric": {"wind": "km/h", "wind_factor": 3.6},
-	"imperial": {"wind": "mph", "wind_factor": 1.0},
+	"metric": {"temp": "C", "wind": "km/h", "wind_factor": 3.6},
+	"imperial": {"temp": "F", "wind": "mph", "wind_factor": 1.0},
 }
 
 # The device draws "[b: <boot counter>, r: <reset reason>]" right-aligned at the
@@ -185,15 +183,17 @@ def parse_conditions(w, units):
 	def hhmm(key):
 		return local_time(sys_[key], tz).strftime("%H:%M") if key in sys_ else "n/a"
 
-	when = "N/A"
+	when, weekday = "N/A", None
 	if "dt" in w:
 		t = local_time(w["dt"], tz)
-		when = "%s %d %s, %s" % (WEEKDAYS[t.weekday()], t.day, MONTHS[t.month - 1], t.strftime("%H:%M"))
+		when = "%d/%d/%d %s" % (t.day, t.month, t.year, t.strftime("%H:%M:%S"))
+		weekday = WEEKDAYS[t.weekday()]
 	speed = wind.get("speed")
 	return {
 		"city": w.get("name", "Unknown"),
 		"country": sys_.get("country", ""),
 		"when": when,
+		"weekday": weekday,
 		"temp": main.get("temp"),
 		"feels_like": main.get("feels_like"),
 		"humidity": fmt_int(main.get("humidity")),
@@ -208,21 +208,21 @@ def parse_conditions(w, units):
 
 
 def parse_forecast(f):
-	"""(daily, hourly, temps_24h) from the /forecast response (3-hour steps).
+	"""(daily, hourly) from the /forecast response (3-hour steps).
 
-	hourly: the first HOURLY_COUNT entries as (local hour, temp, icon code).
+	hourly: the first HOURLY_COUNT entries as (local hour, temp, icon code,
+	chance of precipitation 0..1 or None, rain + snow in mm over the 3 hours).
 	daily: entries grouped by local date as (weekday, high, low, icon), where the
 	icon is the most frequent 2-character code of that day (ties: lowest code).
-	The first entry is today (possibly only its remaining hours).
-	temps_24h: temperatures of the next 24 hours (8 steps), for the high/low.
+	The first entry is the date of the first forecast step: usually today
+	(only its remaining hours), tomorrow late in the evening.
 	"""
 	tz = f.get("city", {}).get("timezone", 0)
 	items = f.get("list", [])
 	hourly = []
 	days = {}
 	order = []
-	temps_24h = []
-	for i, item in enumerate(items):
+	for item in items:
 		t = local_time(item["dt"], tz)
 		m = item.get("main", {})
 		temp = m.get("temp")
@@ -230,9 +230,8 @@ def parse_forecast(f):
 		lo = m.get("temp_min", temp)
 		icon = ((item.get("weather") or [{}])[0]).get("icon", "")
 		if len(hourly) < HOURLY_COUNT:
-			hourly.append((t.hour, temp, icon))
-		if i < 8 and temp is not None:
-			temps_24h.append(temp)
+			mm = sum((item.get(k) or {}).get("3h", 0) for k in ("rain", "snow"))
+			hourly.append((t.hour, temp, icon, item.get("pop"), mm))
 		key = t.date()
 		if key not in days:
 			days[key] = {"weekday": WEEKDAYS[t.weekday()], "high": hi, "low": lo, "icons": {}}
@@ -247,7 +246,7 @@ def parse_forecast(f):
 		d = days[key]
 		icon = max(sorted(d["icons"]), key=lambda c: d["icons"][c]) if d["icons"] else ""
 		daily.append((d["weekday"], d["high"], d["low"], icon))
-	return daily, hourly, temps_24h
+	return daily, hourly
 
 
 def icon_name(code, force_day=False):
@@ -299,115 +298,131 @@ def ink_box(font, s):
 	return (ox + bbox[0], oy + bbox[1], ox + bbox[2], oy + bbox[3])
 
 
-def draw_big_temp(d, cx, cy, value, max_w, max_h, max_size):
-	"""The big temperature, centred on (cx, cy) by its drawn outline and fitted
+def draw_big_temp(d, x, top, value, unit, max_w, max_h, max_size):
+	"""The big temperature, its drawn outline starting at (x, top) and fitted
 	into max_w x max_h. A negative sign is drawn as a bar narrower than the
-	font's minus, so negative values can stay larger; the degree sign is half
-	size, aligned with the top of the digits. Returns the digit height in px."""
+	font's minus, so negative values can stay larger; the unit (e.g. "°C") is
+	small, aligned with the top of the digits."""
 	if value is None:
 		num, neg = "--", False
 	else:
 		n = int(round(value))
 		num, neg = str(abs(n)), n < 0
+	fu = load_font(TEXT_FONT, 30)
+	ul, ut, ur, _ = ink_box(fu, unit)
 	size = max_size
 	while True:
-		fn, fd = load_font(BIG_FONT, size), load_font(BIG_FONT, size // 2)
+		fn = load_font(BIG_FONT, size)
 		l, t, r, b = ink_box(fn, num)
 		_, mt, _, mb = ink_box(fn, MINUS)  # bar thickness and height from the font's minus
 		bar_w = round(size * 0.32) if neg else 0
-		gap = round(size * 0.06) if neg else 0
-		deg_x = fn.getlength(num) + size * 0.03  # degree sign origin, relative to the number's
-		dl, dt, dr, db = ink_box(fd, DEGREE)
+		gap = round(size * 0.08) if neg else 0
+		unit_gap = round(size * 0.1)
 		left = l - bar_w - gap
-		right = max(r, deg_x + dr)
+		right = r + unit_gap + ur - ul
 		if (right - left <= max_w and b - t <= max_h) or size <= 40:
 			break
 		size -= 2
-	x = cx - (left + right) / 2
-	base = cy - (t + b) / 2
+	ox = x - left
+	base = top - t
 	if neg:
-		bx = x + l - gap - bar_w
+		bx = ox + l - gap - bar_w
 		d.rectangle((bx, base + mt, bx + bar_w - 1, base + mb - 1), fill=BLACK)
-	d.text((x, base), num, font=fn, fill=BLACK, anchor="ls")
-	d.text((x + deg_x, base + t - dt), DEGREE, font=fd, fill=BLACK, anchor="ls")
-	return b - t
+	d.text((ox, base), num, font=fn, fill=BLACK, anchor="ls")
+	d.text((ox + r + unit_gap - ul, top - ut), unit, font=fu, fill=BLACK, anchor="ls")
 
 
-def draw_hi_lo(d, x_right, base, hi, lo, max_w, big=27, small=23):
-	"""'high low' (low smaller, gray) right-aligned at x_right, shrunk together to fit max_w."""
-	hs, ls = fmt_temp(hi), fmt_temp(lo)
-	while big > 14:
-		w = load_font(TEXT_FONT, big).getlength(hs) + 7 + load_font(TEXT_FONT, small).getlength(ls)
-		if w <= max_w:
-			break
-		big -= 1
-		small -= 1
-	lw = load_font(TEXT_FONT, small).getlength(ls)
-	text(d, (x_right, base), ls, small, GRAY, "rs")
-	text(d, (x_right - lw - 7, base), hs, big, BLACK, "rs")
-	return w
+def draw_line(d, x, base, parts, size, max_w):
+	"""One line of text pieces at baseline base, shrunk together to fit max_w.
+	parts: strings, or "up" / "down" for a sunrise / sunset triangle."""
+	def width(sz):
+		f = load_font(TEXT_FONT, sz)
+		return sum(round(sz * 0.75) if p in ("up", "down") else f.getlength(p) for p in parts)
+	while size > 16 and width(size) > max_w:
+		size -= 1
+	f = load_font(TEXT_FONT, size)
+	for p in parts:
+		if p in ("up", "down"):
+			tri = round(size * 0.55)
+			triangle(d, x + round(size * 0.05), base - round(size * 0.05), p == "up", tri)
+			x += round(size * 0.75)
+		else:
+			d.text((x, base), p, font=f, fill=BLACK, anchor="ls")
+			x += f.getlength(p)
 
 
 # -- layout ------------------------------------------------------------------
 #  y 0..44     header: city, observation time (top-right kept free for the device)
-#  y 44..376   left (x 15..605): big temperature + feels like | right (x 635..945): details
-#  y 376..540  strip: 4 x 3-hour slots | 4 x days, 120px cells
+#  y 50..330   left (x 15..600): icon, big temperature, condition lines
+#              right (x 635..945, line at x 620): today and the next 4 days
+#  y 345..540  strip: 5 x 3-hour slots (time, temperature, icon, precipitation chance
+#              and amount), 191px cells
+
+STRIP_X = 8      # left edge of the first strip cell
+STRIP_CELL = 191
+
 
 def draw_header(d, c):
-	s = "%s, %s  ·  %s" % (c["city"], c["country"], c["when"]) if c["country"] else "%s  ·  %s" % (c["city"], c["when"])
-	text(d, (15, 30), s, fit_size(s, TEXT_FONT, 25, HEADER_MAX_X - 15))
-	d.line((15, 44, 945, 44), fill=LIGHT)
+	s = "%s, %s @ %s" % (c["city"], c["country"], c["when"]) if c["country"] else "%s @ %s" % (c["city"], c["when"])
+	text(d, (15, 30), s, fit_size(s, TEXT_FONT, 23, HEADER_MAX_X - 15))
 
 
-def draw_current(d, c):
-	draw_big_temp(d, 310, 184, c["temp"], 570, 236, 420)
-	label, value = "Feels like ", fmt_temp(c["feels_like"])
-	f = load_font(TEXT_FONT, 34)
-	x = 310 - (f.getlength(label) + f.getlength(value)) / 2
-	text(d, (x, 360), label, 34, GRAY)
-	text(d, (x + f.getlength(label), 360), value, 34)
-	d.line((615, 60, 615, 358), fill=LIGHT)
-
-
-def draw_details(img, d, c, hi24, lo24, units):
-	img.paste(load_icon(icon_name(c["icon"])), (630, 50))
-	triangle(d, 795, 112, True, 18)
-	text(d, (822, 120), fmt_temp(hi24), fit_size(fmt_temp(hi24), TEXT_FONT, 40, 120))
-	triangle(d, 795, 162, False, 18)
-	text(d, (822, 170), fmt_temp(lo24), fit_size(fmt_temp(lo24), TEXT_FONT, 40, 120))
-	x = 635
-	text(d, (x, 232), c["text"], fit_size(c["text"], TEXT_FONT, 32, 945 - x))
-	rows = [
-		("Wind", ("%s %s %s" % (c["wind_dir"], c["wind_speed"], UNITS[units]["wind"])).strip()),
-		("Humidity", "%s%%" % c["humidity"]),
-		("Pressure", "%s hPa" % c["pressure"]),
-		("Sun", "%s – %s" % (c["sunrise"], c["sunset"])),
+def draw_current(img, d, c, units):
+	paste_center(img, load_strip_icon(icon_name(c["icon"]), (120, 95)), 83, 117)
+	draw_big_temp(d, 175, 62, c["temp"], DEGREE + UNITS[units]["temp"], 425, 125, 220)
+	parts = ["Feels like: %s   " % fmt_temp(c["feels_like"]), "up", c["sunrise"] + "  ", "down", c["sunset"]]
+	draw_line(d, 15, 235, parts, 27, 600 - 15)
+	# details table: headers over values, one column each
+	cols = [
+		(15, "Pressure", "%s hPa" % c["pressure"]),
+		(190, "Humidity", "%s%%" % c["humidity"]),
+		(345, "Wind", ", ".join(v for v in (c["wind_dir"], "%s %s" % (c["wind_speed"], UNITS[units]["wind"])) if v)),
 	]
-	y = 268
-	for label, value in rows:
-		text(d, (x, y), label, 22, GRAY)
-		text(d, (x + 115, y), value, fit_size(value, TEXT_FONT, 22, 945 - x - 115))
-		y += 30
-	d.line((15, 376, 945, 376), fill=LIGHT)
+	for i, (x, label, value) in enumerate(cols):
+		right = cols[i + 1][0] - 15 if i + 1 < len(cols) else 600
+		text(d, (x, 274), label, 22, GRAY)
+		text(d, (x, 308), value, fit_size(value, TEXT_FONT, 27, right - x))
 
 
-def draw_strip(img, d, daily, hourly):
-	cells = [("%d:00" % hour, GRAY, icon, False, (temp, None)) for hour, temp, icon in hourly[:HOURLY_COUNT]]
-	cells += [(wd, BLACK, icon, True, (hi, lo)) for wd, hi, lo, icon in daily[1:1 + DAILY_COUNT]]
-	for i, (label, color, icon, force_day, (hi, lo)) in enumerate(cells):
-		cx = 60 + i * 120
-		text(d, (cx, 405), label, 25, color, "ms")
-		paste_center(img, load_strip_icon(icon_name(icon, force_day), (88, 68)), cx, 449)
-		if lo is None:
-			v = fmt_temp(hi)
-			text(d, (cx, 520), v, fit_size(v, TEXT_FONT, 29, 110), BLACK, "ms")
-		else:
-			f27, f23 = load_font(TEXT_FONT, 27), load_font(TEXT_FONT, 23)
-			w = f27.getlength(fmt_temp(hi)) + 7 + f23.getlength(fmt_temp(lo))
-			draw_hi_lo(d, cx + min(w, 108) / 2, 520, hi, lo, 108)
-		if i % HOURLY_COUNT:
-			d.line((cx - 60, 392, cx - 60, 525), fill=LIGHT)
-	d.line((480, 386, 480, 530), fill=BLACK, width=2)  # 3-hour slots | days
+def draw_daily(img, d, days):
+	d.line((620, 70, 620, 318), fill=LIGHT)
+	for i, (wd, hi, lo, icon) in enumerate(days[:DAILY_COUNT]):
+		base = 100 + i * 52
+		text(d, (635, base), wd, 27)
+		paste_center(img, load_icon("sm_" + icon_name(icon, True)), 760, base - 10)
+		s = "%s / %s" % (fmt_temp(hi), fmt_temp(lo))
+		text(d, (815, base), s, fit_size(s, TEXT_FONT, 27, 945 - 815))
+
+
+def draw_strip(img, d, hourly):
+	for i, (hour, temp, icon, pop, mm) in enumerate(hourly[:HOURLY_COUNT]):
+		x = STRIP_X + i * STRIP_CELL
+		if i:
+			d.line((x, 360, x, 539), fill=LIGHT)
+		text(d, (x + 15, 380), "%d:00" % hour, 27)
+		v = fmt_temp(temp)
+		text(d, (x + STRIP_CELL - 15, 380), v, fit_size(v, TEXT_FONT, 27, 80), BLACK, "rs")
+		paste_center(img, load_strip_icon(icon_name(icon), (115, 82)), x + STRIP_CELL / 2, 445)
+		# precipitation: chance, plus the amount when there is any
+		p = "%d%%" % round(pop * 100) if pop is not None else ""
+		if mm >= 0.05:
+			p = (p + " · " if p else "") + "%.1f mm" % mm
+		if p:
+			text(d, (x + STRIP_CELL / 2, 527), p, fit_size(p, TEXT_FONT, 24, STRIP_CELL - 20), BLACK, "ms")
+
+
+def today_and_next(c, daily):
+	"""DAILY_COUNT days starting today; today's high/low include the current
+	temperature, and today is taken from the current conditions if the
+	forecast already starts tomorrow."""
+	days = list(daily)
+	temp = c["temp"]
+	if c["weekday"] and (not days or days[0][0] != c["weekday"]):
+		days.insert(0, (c["weekday"], temp, temp, c["icon"]))
+	elif days and temp is not None:
+		wd, hi, lo, icon = days[0]
+		days[0] = (wd, max(hi, temp), min(lo, temp), icon)
+	return days[:DAILY_COUNT]
 
 
 def render(weather, forecast, units="metric"):
@@ -415,13 +430,11 @@ def render(weather, forecast, units="metric"):
 	img = Image.new("L", (WIDTH, HEIGHT), 255)
 	d = ImageDraw.Draw(img)
 	c = parse_conditions(weather, units)
-	daily, hourly, temps_24h = parse_forecast(forecast)
-	around = temps_24h + ([c["temp"]] if c["temp"] is not None else [])
-	hi24, lo24 = (max(around), min(around)) if around else (None, None)
+	daily, hourly = parse_forecast(forecast)
 	draw_header(d, c)
-	draw_current(d, c)
-	draw_details(img, d, c, hi24, lo24, units)
-	draw_strip(img, d, daily, hourly)
+	draw_current(img, d, c, units)
+	draw_daily(img, d, today_and_next(c, daily))
+	draw_strip(img, d, hourly)
 	return img
 
 

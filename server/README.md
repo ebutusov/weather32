@@ -59,15 +59,16 @@ python generator.py --out-dir images --png --offline sample
 
 `render()` draws (text y in the code is the baseline):
 
-- header: `City, CC · Fri 4 Dec, 19:13` (observation time in the city's time zone). The
+- header: `City, CC @ 5/12/2026 19:21:50` (observation time in the city's time zone). The
   top-right corner (x > 760) is left empty: the device draws `[b: boot counter, r: reset
   reason]` there.
-- left: the current temperature as large as it fits (centred on its drawn outline; negative
-  values get a narrower hand-drawn minus bar so they stay large), "Feels like" under it
-- right: current condition icon, ▲ high / ▼ low of the next 24 hours, condition text, wind,
-  humidity, pressure, sunrise – sunset
-- bottom strip: next four 3-hour slots (time, icon, temperature) | next four days (day,
-  icon of the most frequent condition, high and low)
+- left: current condition icon and the current temperature (as large as it fits; negative
+  values get a narrower hand-drawn minus bar), then feels like with ▲ sunrise ▼ sunset, and a
+  small table with pressure, humidity and wind
+- right: today and the next four days (day, icon of the most frequent condition, high / low;
+  today's range includes the current temperature)
+- bottom strip: next five 3-hour forecast slots (time, temperature, icon, chance of
+  precipitation and, when any is expected, its amount in mm)
 
 Temperatures are shown as `−4°` (degree sign only, real minus sign) in either unit system.
 

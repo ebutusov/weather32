@@ -355,7 +355,7 @@ def draw_line(d, x, base, parts, size, max_w):
 #  y 0..44     header: city, observation time (top-right kept free for the device)
 #  y 50..330   left (x 15..600): icon, big temperature, condition lines
 #              right (x 635..945, line at x 620): today and the next 4 days
-#  y 345..540  strip: 5 x 3-hour slots (time, temperature, icon, precipitation chance
+#  y 335..540  strip: 5 x 3-hour slots (time, temperature, icon, precipitation chance
 #              and amount), 191px cells
 
 STRIP_X = 8      # left edge of the first strip cell
@@ -398,17 +398,17 @@ def draw_strip(img, d, hourly):
 	for i, (hour, temp, icon, pop, mm) in enumerate(hourly[:HOURLY_COUNT]):
 		x = STRIP_X + i * STRIP_CELL
 		if i:
-			d.line((x, 360, x, 539), fill=LIGHT)
-		text(d, (x + 15, 380), "%d:00" % hour, 27)
+			d.line((x, 350, x, 539), fill=LIGHT)
+		text(d, (x + 15, 370), "%d:00" % hour, 27)
 		v = fmt_temp(temp)
-		text(d, (x + STRIP_CELL - 15, 380), v, fit_size(v, TEXT_FONT, 27, 80), BLACK, "rs")
-		paste_center(img, load_strip_icon(icon_name(icon), (115, 82)), x + STRIP_CELL / 2, 445)
+		text(d, (x + STRIP_CELL - 15, 370), v, fit_size(v, TEXT_FONT, 27, 80), BLACK, "rs")
+		paste_center(img, load_strip_icon(icon_name(icon), (115, 82)), x + STRIP_CELL / 2, 435)
 		# precipitation: chance, plus the amount when there is any
 		p = "%d%%" % round(pop * 100) if pop is not None else ""
 		if mm >= 0.05:
 			p = (p + " · " if p else "") + "%.1f mm" % mm
 		if p:
-			text(d, (x + STRIP_CELL / 2, 527), p, fit_size(p, TEXT_FONT, 24, STRIP_CELL - 20), BLACK, "ms")
+			text(d, (x + STRIP_CELL / 2, 517), p, fit_size(p, TEXT_FONT, 24, STRIP_CELL - 20), BLACK, "ms")
 
 
 def today_and_next(c, daily):

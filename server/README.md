@@ -8,7 +8,8 @@ Two independent parts that communicate through a directory:
   files pruned). If the download fails nothing is written, so the previous image stays.
   Needs Pillow.
 - `server.py` serves the newest `image_*.bin` of that directory to the ESP32 e-paper
-  client on every request. Standard library only.
+  client on every request, zlib-compressed (`Content-Encoding: deflate`, about 15 KB)
+  when the client sends `Accept-Encoding: deflate`, raw otherwise. Standard library only.
 
 ```
 python3 -m venv venv && . venv/bin/activate

@@ -299,37 +299,62 @@ def ink_box(font, s):
 
 
 def draw_big_temp(d, x, top, value, unit, max_w, max_h, max_size):
-	"""The big temperature, its drawn outline starting at (x, top) and fitted
-	into max_w x max_h. A negative sign is drawn as a bar narrower than the
+	"""The big temperature, fitted into the max_w x max_h box at (x, top): its
+	drawn outline (sign, digits and unit together) is centered horizontally and
+	starts at the top. A negative sign is drawn as a bar narrower than the
 	font's minus, so negative values can stay larger; the unit (e.g. "°C") is
-	small, aligned with the top of the digits."""
+	small, aligned with the top of the digits.
+
+	The group, left to right (bar and bar_gap only for negative values):
+		| bar | bar_gap | digits | unit_gap | unit |
+	"""
+	# The sign is drawn separately, so keep only the digits as text.
 	if value is None:
-		num, neg = "--", False
+		digits, negative = "--", False
 	else:
-		n = int(round(value))
-		num, neg = str(abs(n)), n < 0
-	fu = load_font(TEXT_FONT, 30)
-	ul, ut, ur, _ = ink_box(fu, unit)
+		rounded = int(round(value))
+		digits, negative = str(abs(rounded)), rounded < 0
+	# All *_left/_top/_right/_bottom values are edges of the drawn pixels relative
+	# to the text's origin (left end of its baseline). y grows downwards, so
+	# anything above the baseline is negative.
+	unit_font = load_font(TEXT_FONT, 30)  # fixed size, only the digits are scaled
+	unit_left, unit_top, unit_right, _ = ink_box(unit_font, unit)
+	# Find the largest digit size at which the whole group fits into the box.
 	size = max_size
 	while True:
-		fn = load_font(BIG_FONT, size)
-		l, t, r, b = ink_box(fn, num)
-		_, mt, _, mb = ink_box(fn, MINUS)  # bar thickness and height from the font's minus
-		bar_w = round(size * 0.32) if neg else 0
-		gap = round(size * 0.08) if neg else 0
+		digit_font = load_font(BIG_FONT, size)
+		digits_left, digits_top, digits_right, digits_bottom = ink_box(digit_font, digits)
+		# the bar gets its thickness and height above the baseline from the font's minus
+		_, bar_top, _, bar_bottom = ink_box(digit_font, MINUS)
+		# the bar's width and the gaps scale with the digits
+		bar_w = round(size * 0.32) if negative else 0
+		bar_gap = round(size * 0.08) if negative else 0
 		unit_gap = round(size * 0.1)
-		left = l - bar_w - gap
-		right = r + unit_gap + ur - ul
-		if (right - left <= max_w and b - t <= max_h) or size <= 40:
+		# outer edges of the whole group, relative to the origin of the digits
+		group_left = digits_left - bar_gap - bar_w
+		group_right = digits_right + unit_gap + (unit_right - unit_left)
+		group_w = group_right - group_left
+		digits_h = digits_bottom - digits_top
+		# stop at size 40 even if it is still too wide, so it stays readable
+		if (group_w <= max_w and digits_h <= max_h) or size <= 40:
 			break
 		size -= 2
-	ox = x - left
-	base = top - t
-	if neg:
-		bx = ox + l - gap - bar_w
-		d.rectangle((bx, base + mt, bx + bar_w - 1, base + mb - 1), fill=BLACK)
-	d.text((ox, base), num, font=fn, fill=BLACK, anchor="ls")
-	d.text((ox + r + unit_gap - ul, top - ut), unit, font=fu, fill=BLACK, anchor="ls")
+	# Center the group: half of the unused width goes to its left (none if the
+	# group is wider than the box, so it never moves left into the icon).
+	margin = max(0, (max_w - group_w) // 2)
+	# Origin of the digits: subtracting group_left and digits_top puts the drawn
+	# pixels, not the origin, at x + margin and top.
+	origin_x = x + margin - group_left
+	baseline = top - digits_top
+	if negative:
+		bar_x = origin_x + group_left
+		# rectangle() includes its right and bottom edges, hence the -1
+		d.rectangle((bar_x, baseline + bar_top, bar_x + bar_w - 1, baseline + bar_bottom - 1), fill=BLACK)
+	d.text((origin_x, baseline), digits, font=digit_font, fill=BLACK, anchor="ls")
+	# The unit has its own origin: its left edge is unit_gap after the digits and
+	# its top is level with theirs.
+	unit_x = origin_x + digits_right + unit_gap - unit_left
+	d.text((unit_x, top - unit_top), unit, font=unit_font, fill=BLACK, anchor="ls")
 
 
 def draw_line(d, x, base, parts, size, max_w):
